@@ -1,4 +1,4 @@
-﻿# macbook-like-capslock
+﻿# Macbook like capslock
 
 Small Windows tray app that makes CapsLock work like on a MacBook: tap it to switch keyboard layout, hold it for 400 ms to toggle actual Caps Lock. Right Ctrl still toggles Caps Lock right away. Written as one Rust file (`langswitch.rs`) calling the Win32 API directly, with no external crates.
 
