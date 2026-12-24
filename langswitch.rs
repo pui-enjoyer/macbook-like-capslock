@@ -314,7 +314,7 @@ unsafe fn add_tray_icon(hwnd: HWND) {
     nid.u_callback_message = WM_TRAYICON;
     nid.h_icon = LoadIconW(null_mut(), IDI_APPLICATION);
 
-    let tip = "LangSwitch (Caps tap -> RU/EN, hold -> Caps)";
+    let tip = "LangSwitch (Caps tap: layout, hold: Caps)";
     let tip_wide = to_wide(tip);
     let len = tip_wide.len().min(127);
     nid.sz_tip[..len].copy_from_slice(&tip_wide[..len]);
@@ -598,8 +598,8 @@ unsafe extern "system" fn wnd_proc(h_wnd: HWND, msg: u32, w_param: usize, l_para
         WM_TRAYICON => {
             if l_param as u32 == WM_RBUTTONUP {
                 let h_menu = CreatePopupMenu();
-                let title = to_wide("LangSwitch (Caps tap -> RU/EN, hold -> Caps)");
-                let exit_text = to_wide("Выход (Exit)");
+                let title = to_wide("LangSwitch (Caps tap: layout, hold: Caps)");
+                let exit_text = to_wide("Exit");
 
                 AppendMenuW(h_menu, MF_STRING | MF_GRAYED, IDM_TITLE, title.as_ptr());
                 AppendMenuW(h_menu, MF_SEPARATOR, 0, null());
