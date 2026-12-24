@@ -35,8 +35,12 @@ const WM_TRAYICON: u32 = WM_USER + 1;
 const WM_DO_SWAP_LANG: u32 = WM_USER + 2;
 const WM_DO_TOGGLE_CAPS: u32 = WM_USER + 3;
 const WM_REHOOK: u32 = WM_USER + 4;
+const WM_CAPS_DOWN: u32 = WM_USER + 5;
+const WM_CAPS_UP: u32 = WM_USER + 6;
 
 const TIMER_WIN_SPACE_UP: usize = 1;
+const TIMER_CAPS_HOLD: usize = 2;
+const CAPS_HOLD_MS: u32 = 400;
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
 const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
 const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
@@ -262,6 +266,8 @@ static MAIN_HWND: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
 static MODULE_INST: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
 static WM_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static CAPS_DOWN: AtomicBool = AtomicBool::new(false);
+static CAPS_WAIT_RELEASE: AtomicBool = AtomicBool::new(false);
+static CAPS_HOLD_FIRED: AtomicBool = AtomicBool::new(false);
 static RCTRL_DOWN: AtomicBool = AtomicBool::new(false);
 static CAPS_DOWN_TICK: AtomicU64 = AtomicU64::new(0);
 static RCTRL_DOWN_TICK: AtomicU64 = AtomicU64::new(0);
@@ -308,7 +314,7 @@ unsafe fn add_tray_icon(hwnd: HWND) {
     nid.u_callback_message = WM_TRAYICON;
     nid.h_icon = LoadIconW(null_mut(), IDI_APPLICATION);
 
-    let tip = "LangSwitch (CapsLock -> RU/EN, RCtrl -> Caps)";
+    let tip = "LangSwitch (Caps tap -> RU/EN, hold -> Caps)";
     let tip_wide = to_wide(tip);
     let len = tip_wide.len().min(127);
     nid.sz_tip[..len].copy_from_slice(&tip_wide[..len]);
@@ -324,14 +330,19 @@ unsafe fn remove_tray_icon(hwnd: HWND) {
     Shell_NotifyIconW(NIM_DELETE, &nid);
 }
 
+unsafe fn exe_sibling(name: &str) -> Option<std::path::PathBuf> {
+    std::env::current_exe().ok()?.parent().map(|dir| dir.join(name))
+}
+
 unsafe fn debug_log(line: &str) {
-    let flag = r"C:\Users\alaraks\.bin\langswitch.debug";
-    if std::path::Path::new(flag).exists() {
+    let Some(flag) = exe_sibling("langswitch.debug") else { return };
+    if flag.exists() {
+        let Some(log_path) = exe_sibling("langswitch.log") else { return };
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(r"C:\Users\alaraks\.bin\langswitch.log")
+            .open(log_path)
         {
             let _ = writeln!(f, "{} {}", GetTickCount64(), line);
         }
@@ -486,20 +497,22 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, w_param: usize, l_param: i
     let is_up = w_param == WM_KEYUP || w_param == WM_SYSKEYUP;
     let hwnd = MAIN_HWND.load(Ordering::Acquire);
 
-    // 1. CapsLock -> Swap layout asynchronously outside the hook
+    // 1. CapsLock (macOS-style): short tap swaps layout on release, hold toggles CapsLock
     if kbd.vk_code == VK_CAPITAL as u32 {
         if is_down {
             let now = GetTickCount64();
             let prev_down = CAPS_DOWN.swap(true, Ordering::SeqCst);
-            let last_tick = CAPS_DOWN_TICK.swap(now, Ordering::SeqCst);
-            // Reset stale state if a KEYUP was lost across focus/UAC switches
-            if !prev_down || now.saturating_sub(last_tick) > STUCK_KEY_RESET_MS {
+            if !prev_down {
+                CAPS_DOWN_TICK.store(now, Ordering::SeqCst);
                 if !hwnd.is_null() {
-                    PostMessageW(hwnd, WM_DO_SWAP_LANG, 0, 0);
+                    PostMessageW(hwnd, WM_CAPS_DOWN, 0, 0);
                 }
             }
         } else if is_up {
             CAPS_DOWN.store(false, Ordering::SeqCst);
+            if !hwnd.is_null() {
+                PostMessageW(hwnd, WM_CAPS_UP, 0, 0);
+            }
         }
         return 1;
     }
@@ -536,8 +549,26 @@ unsafe extern "system" fn wnd_proc(h_wnd: HWND, msg: u32, w_param: usize, l_para
 
     match msg {
         WM_REHOOK => {
+            KillTimer(h_wnd, TIMER_CAPS_HOLD);
+            CAPS_WAIT_RELEASE.store(false, Ordering::SeqCst);
+            CAPS_HOLD_FIRED.store(false, Ordering::SeqCst);
             reinstall_kbd_hook();
             debug_log(&format!("rehook fg=0x{:X}", l_param as usize));
+            0
+        }
+        WM_CAPS_DOWN => {
+            CAPS_HOLD_FIRED.store(false, Ordering::SeqCst);
+            CAPS_WAIT_RELEASE.store(true, Ordering::SeqCst);
+            SetTimer(h_wnd, TIMER_CAPS_HOLD, CAPS_HOLD_MS, null());
+            0
+        }
+        WM_CAPS_UP => {
+            KillTimer(h_wnd, TIMER_CAPS_HOLD);
+            let was_waiting = CAPS_WAIT_RELEASE.swap(false, Ordering::SeqCst);
+            let hold_fired = CAPS_HOLD_FIRED.swap(false, Ordering::SeqCst);
+            if was_waiting && !hold_fired {
+                swap_layout();
+            }
             0
         }
         WM_TIMER => {
@@ -545,6 +576,13 @@ unsafe extern "system" fn wnd_proc(h_wnd: HWND, msg: u32, w_param: usize, l_para
                 KillTimer(h_wnd, TIMER_WIN_SPACE_UP);
                 if WIN_SPACE_PENDING_UP.swap(false, Ordering::SeqCst) {
                     send_win_space_up();
+                }
+            } else if w_param == TIMER_CAPS_HOLD {
+                KillTimer(h_wnd, TIMER_CAPS_HOLD);
+                if CAPS_WAIT_RELEASE.swap(false, Ordering::SeqCst) {
+                    CAPS_HOLD_FIRED.store(true, Ordering::SeqCst);
+                    debug_log("caps_hold -> toggle_capslock");
+                    toggle_capslock();
                 }
             }
             0
@@ -560,7 +598,7 @@ unsafe extern "system" fn wnd_proc(h_wnd: HWND, msg: u32, w_param: usize, l_para
         WM_TRAYICON => {
             if l_param as u32 == WM_RBUTTONUP {
                 let h_menu = CreatePopupMenu();
-                let title = to_wide("LangSwitch (CapsLock -> RU/EN)");
+                let title = to_wide("LangSwitch (Caps tap -> RU/EN, hold -> Caps)");
                 let exit_text = to_wide("Выход (Exit)");
 
                 AppendMenuW(h_menu, MF_STRING | MF_GRAYED, IDM_TITLE, title.as_ptr());
