@@ -1,12 +1,14 @@
-﻿# langswitch
+﻿# macbook-like-capslock
 
-Single-file Windows keyboard layout switcher written in Rust with zero external crates (`WH_KEYBOARD_LL` + Win32 API).
-
-Behaves like macOS:
+Single-file Windows keyboard layout switcher written in Rust with zero external crates (`WH_KEYBOARD_LL` + Win32 API). Brings MacBook/macOS-style CapsLock behavior to Windows:
 
 - **CapsLock tap** switches keyboard layout on key release
 - **CapsLock hold (400 ms)** toggles real CapsLock (LED flips while holding, no layout swap on release)
 - **Right Ctrl** also toggles CapsLock immediately
+
+## Download
+
+Grab the prebuilt `langswitch.exe` from the [Releases](https://github.com/pui-enjoyer/macbook-like-capslock/releases/latest) page, or build it yourself below.
 
 ## Why not just AutoHotkey?
 
